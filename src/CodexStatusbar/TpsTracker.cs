@@ -133,6 +133,7 @@ internal static class TpsRules
 
     /// <summary>Anything above this means the denominator is wrong; refuse rather than display it.</summary>
     public const double ImplausibleTps = 100_000;
+    public const int MinimumMeasuredOutputMs = 500;
 
     private static readonly string[] ModelOutputItemTypes = ["Reasoning", "AgentMessage"];
 
@@ -495,18 +496,15 @@ internal sealed class TpsTracker
     public void RefreshMeasurement()
     {
         var elapsed = MergedModelElapsedMs;
-        if (!_turnItemsComplete || elapsed <= 0)
+        if (!_turnItemsComplete
+            || elapsed - Math.Max(0, _lastFoldGenerationMs) < TpsRules.MinimumMeasuredOutputMs)
         {
             return;
         }
 
         var output = TurnOutputTokens;
-        if (output <= 0)
-        {
-            return;
-        }
-
-        if (elapsed == _lastFoldGenerationMs && output == _lastFoldOutputTokens)
+        // Usage and item timing arrive separately. Wait for both to advance before updating.
+        if (output <= Math.Max(0, _lastFoldOutputTokens))
         {
             return;
         }
@@ -543,7 +541,16 @@ internal sealed class TpsTracker
         }
 
         Streaming = false;
-        LastTurnTps = SmoothedTps;
+        var elapsed = MergedModelElapsedMs;
+        double? finalRate = _turnItemsComplete && elapsed >= TpsRules.MinimumMeasuredOutputMs
+            ? 1000d * TurnOutputTokens / elapsed
+            : null;
+        LastTurnTps = MetricFormat.IsUsableTps(finalRate) && finalRate <= TpsRules.ImplausibleTps
+            ? finalRate
+            : null;
+        // The live EMA can still be dominated by the first short window. A finished turn uses its
+        // final counts and timings even when the last increment was too short to update the EMA.
+        _ema = SmoothedTps = LastTurnTps;
     }
 
     /// <summary>Aborts a turn (turn_aborted) without inventing a final average.</summary>

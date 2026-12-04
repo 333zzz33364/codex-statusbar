@@ -46,14 +46,15 @@ internal static class CodexWindowClassifier
         return new CodexWindowCandidateSelection(host);
     }
 
-    private static bool IsHost(WindowCandidateFacts item) =>
+    internal static bool IsRouteOwnerCandidate(WindowCandidateFacts item) =>
         item.IsVisible &&
-        !item.IsMinimized &&
         item.OwnerHandle == IntPtr.Zero &&
         item.ClassName.Equals(ChromiumTopLevelClass, StringComparison.Ordinal) &&
-        item.Bounds.Width >= 500 &&
-        item.Bounds.Height >= 400 &&
         (item.ExtendedStyle & (WsExToolWindow | WsExLayered)) == 0;
+
+    private static bool IsHost(WindowCandidateFacts item) =>
+        IsRouteOwnerCandidate(item) && !item.IsMinimized
+        && item.Bounds.Width >= 500 && item.Bounds.Height >= 400;
 
     private static long Area(WindowCandidateFacts item) =>
         (long)item.Bounds.Width * item.Bounds.Height;

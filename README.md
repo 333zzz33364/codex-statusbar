@@ -1,5 +1,7 @@
 # CodexStatusbar
 
+This branch contains the Chinese maintenance build. See [installation, local Codex plugin, and changes](README.zh-CN.fork.md).
+
 <https://github.com/dongyue-19/codex-statusbar> · MIT licensed · **v1.0.0-rc3** (release candidate,
 feature-frozen)
 

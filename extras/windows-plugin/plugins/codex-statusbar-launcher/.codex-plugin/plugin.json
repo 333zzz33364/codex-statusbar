@@ -1,0 +1,9 @@
+{
+  "name": "codex-statusbar-launcher",
+  "version": "1.0.0",
+  "description": "在 Windows 上启动或恢复 Codex 会话时，后台启动中文版 CodexStatusbar。",
+  "interface": {
+    "displayName": "Codex 状态条启动器",
+    "shortDescription": "随 Codex 会话启动缓存和测速状态条。"
+  }
+}

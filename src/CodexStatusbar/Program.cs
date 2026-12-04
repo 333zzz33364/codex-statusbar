@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
 using System.Text;
@@ -146,6 +147,23 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+
+        if (args.Contains("--launch-codex", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                var activation = new ProcessStartInfo(explorer) { UseShellExecute = false, CreateNoWindow = true };
+                activation.ArgumentList.Add(@"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App");
+                using var explorerProcess = Process.Start(activation);
+            }
+            catch (System.ComponentModel.Win32Exception exception)
+            {
+                MessageBox.Show($"无法打开 Codex：{exception.Message}", "Codex 状态条",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+        }
 
         // Single instance. A logon launch, a double-click and start-monitor.bat must never produce two
         // overlays, two trays or two IPC consumers. The second process exits quietly — except when it
@@ -772,6 +790,7 @@ internal sealed class TokenLogMonitor : IDisposable
     public string? ActiveThreadId => _selectedThreadId;
 
     public string? PreferredThreadId { get; set; }
+    public string PreferredThreadSource { get; set; } = "ipc";
 
     public bool PinActiveSession { get; set; }
 
@@ -802,7 +821,7 @@ internal sealed class TokenLogMonitor : IDisposable
         }
         else if (!PinActiveSession && hasPreferred)
         {
-            SelectPreferredRootSession(preferred!, "ipc");
+            SelectPreferredRootSession(preferred!, PreferredThreadSource);
         }
         else if (PinActiveSession && _selectedThreadId is not null)
         {

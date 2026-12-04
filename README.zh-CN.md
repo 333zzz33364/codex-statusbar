@@ -1,5 +1,7 @@
 # CodexStatusbar
 
+当前分支的安装、插件配置和改动说明见 [中文维护版](README.zh-CN.fork.md)。下面保留上游文档。
+
 **简体中文** · [English](README.md)
 
 ![CodexStatusbar 停靠在 Codex 输入框底栏、Context 指示器左侧](docs/images/docked-strip.png)

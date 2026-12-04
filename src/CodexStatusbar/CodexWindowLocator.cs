@@ -140,6 +140,53 @@ internal static class CodexWindowLocator
         return true;
     }
 
+    public static uint GetSingleRouteOwnerProcessId(CodexWindowTarget? target)
+    {
+        WindowCandidateFacts? owner = null;
+        var completed = EnumWindows((window, _) =>
+        {
+            if (!IsWindowVisible(window))
+            {
+                return true;
+            }
+
+            GetWindowThreadProcessId(window, out var processId);
+            if (processId == 0 || !TryReadCandidate(window, processId, out var candidate)
+                || !CodexWindowClassifier.IsRouteOwnerCandidate(candidate) || !IsCodexDesktopProcess(processId))
+            {
+                return true;
+            }
+
+            if (owner is not null)
+            {
+                return false;
+            }
+
+            owner = candidate;
+            return true;
+        }, IntPtr.Zero);
+        return completed && owner is { IsMinimized: false }
+            && (target is null || owner.Handle == target.HostWindow.Handle)
+            ? owner.ProcessId
+            : 0;
+    }
+
+    public static bool IsWindowsTaskbarForeground()
+    {
+        var window = GetAncestor(GetForegroundWindow(), GaRoot);
+        if (window == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var className = new StringBuilder(64);
+        return GetClassName(window, className, className.Capacity) > 0
+            && IsWindowsTaskbarClass(className.ToString());
+    }
+
+    internal static bool IsWindowsTaskbarClass(string className) =>
+        className is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+
     public static bool TryRefreshKnownCodexTarget(
         CodexWindowTarget previous,
         out CodexWindowTarget refreshed)

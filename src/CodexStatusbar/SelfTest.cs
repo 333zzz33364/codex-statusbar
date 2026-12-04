@@ -345,8 +345,8 @@ internal static class SelfTest
         var variants = OverlayPresentationBuilder.BuildCapsuleVariants(
             "192", "2.4M", "95%", hasUsage: true);
         Check("four verbosity levels", variants.Count, 4L);
-        Check("level 0 is the full strip", variants[0], "⚡ 192 tok/s · 2.4M tok · Cache 95%");
-        Check("level 1 drops the unit words", variants[1], "⚡ 192 t/s · 2.4M · 95%");
+        Check("level 0 is the full strip", variants[0], "⚡ 192 t/s · 2.4M · 缓存命中 95%");
+        Check("level 1 drops the cache label", variants[1], "⚡ 192 t/s · 2.4M · 95%");
         Check("level 2 drops the glyph as well", variants[2], "192 t/s · 2.4M · 95%");
         Check("level 3 keeps the two unit-free quantities", variants[3], "2.4M · 95%");
         for (var index = 1; index < variants.Count; index++)
@@ -358,8 +358,40 @@ internal static class SelfTest
         }
 
         var waiting = OverlayPresentationBuilder.BuildCapsuleVariants("--", "--", "--", hasUsage: false);
-        Check("before any usage every number is --", waiting[0], "⚡ -- tok/s · -- tok · Cache --");
+        Check("before any usage every number is --", waiting[0], "⚡ -- t/s · -- · 缓存命中 --");
         Check("the cache is never rendered as 0% when input is zero", waiting[3], "-- · --");
+
+        var unresolved = OverlayPresentationBuilder.CreateUnresolvedSession(
+            DisplayField.Tps, DisplayField.Total, DisplayField.Tps | DisplayField.Total);
+        Check("an unresolved conversation shows an explicit status", unresolved.CapsuleText, "当前会话待识别");
+        Check("an unresolved conversation can fit a narrower composer", unresolved.NarrowestVariant, "待识别");
+        Check("an unresolved conversation shows no context progress", unresolved.ShowContextProgress, false);
+
+        var route = new ActiveThreadRouteStatus("thread-a", 1, true, 1, null);
+        Check("single live window supplies the current conversation", OverlayContext.GetVerifiedThreadId(route), "thread-a");
+        Check("a confirmed switch selects the new conversation",
+            OverlayContext.GetVerifiedThreadId(route with { ThreadId = "thread-b" }), "thread-b");
+        Check("a disconnected route cannot reuse a conversation",
+            OverlayContext.GetVerifiedThreadId(route with { IsConnected = false }) is null, true);
+        Check("multiple unmatched windows cannot guess the current conversation",
+            OverlayContext.GetVerifiedThreadId(route with { ActiveWindowCount = 2 }) is null, true);
+        Check("primary taskbar can retain the bar", CodexWindowLocator.IsWindowsTaskbarClass("Shell_TrayWnd"), true);
+        Check("secondary taskbar can retain the bar", CodexWindowLocator.IsWindowsTaskbarClass("Shell_SecondaryTrayWnd"), true);
+        Check("Explorer windows do not retain the bar", CodexWindowLocator.IsWindowsTaskbarClass("CabinetWClass"), false);
+
+        const string ownerSync = "2026-12-04T09:36:24.434Z info [electron-message-handler] "
+            + "IAB_LIFECYCLE received browser sidebar owner sync browserTabId=null "
+            + "conversationId=client-new-thread:d380832f-db4e-4eca-8012-8f45623341d0 originWebContentsId=1 ownerRoutePath=";
+        const string firstThread = "0c15b8a6-fa12-48d2-86eb-1426712357ec";
+        const string secondThread = "40bcd13e-95ef-4252-bf60-a08e349801e0";
+        Check("desktop route uses the viewed page ID, not the browser sidebar conversation ID",
+            CodexDesktopRouteLog.Parse(ownerSync + "/local/" + firstThread + " windowId=1")?.ThreadId, firstThread);
+        Check("a switch to a second desktop conversation selects its own ID",
+            CodexDesktopRouteLog.Parse(ownerSync + "/local/" + secondThread + " windowId=1")?.ThreadId, secondThread);
+        Check("the home page clears the confirmed desktop route",
+            CodexDesktopRouteLog.Parse(ownerSync + "/ windowId=1") is { ThreadId: null }, true);
+        Check("a sync without a BrowserWindow does not identify a displayed conversation",
+            CodexDesktopRouteLog.Parse(ownerSync + "/local/" + firstThread + " windowId=null") is null, true);
 
         // ---- the glyph split -------------------------------------------------------
         var split = TokenStripForm.SplitLeadingIcon("⚡ 192 tok/s · 2.4M tok · Cache 95%");
@@ -665,6 +697,36 @@ internal static class SelfTest
         var noTokens = new RolloutStreamState();
         FeedTurn(noTokens, "turn-notokens", [("Reasoning", 0L, 3_000L)], outputTokens: 0);
         Check("no official output tokens -> TPS unknown, not 0", noTokens.Tps.DisplayTps is null, true);
+
+        var shortSample = new RolloutStreamState();
+        FeedTurn(shortSample, "turn-short", [("AgentMessage", 0L, 100L)], outputTokens: 91);
+        Check("100 ms sample does not display 910 tokens/s", shortSample.Tps.DisplayTps is null, true);
+
+        var matureSample = new RolloutStreamState();
+        FeedTurn(matureSample, "turn-mature", [("AgentMessage", 0L, 500L)], outputTokens: 91);
+        Check("500 ms sample reports measured throughput", matureSample.Tps.DisplayTps, 182.0, 1e-9);
+
+        var endingRate = new TpsTracker();
+        endingRate.BeginTurn("settling-rate", itemsComplete: true, 0, hasCumulative: true);
+        endingRate.ObserveThreadCumulativeOutput(1000, hasCumulative: true);
+        endingRate.ObserveModelOutputItem(1000, 1500);
+        endingRate.RefreshMeasurement();
+        Check("live TPS can start high while only a short window is available", endingRate.DisplayTps, 2000.0, 1e-9);
+        endingRate.ObserveModelOutputItem(5000, 14500);
+        endingRate.ObserveThreadCumulativeOutput(2000, hasCumulative: true);
+        endingRate.CompleteTurn(durationMs: 20000, ttftMs: 0);
+        Check("completed TPS uses the final totals instead of the live EMA", endingRate.DisplayTps, 200.0, 1e-9);
+
+        var finalSmallIncrement = new TpsTracker();
+        finalSmallIncrement.BeginTurn("short-ending", itemsComplete: true, 0, hasCumulative: true);
+        finalSmallIncrement.ObserveModelOutputItem(1000, 1500);
+        finalSmallIncrement.ObserveThreadCumulativeOutput(100, hasCumulative: true);
+        finalSmallIncrement.RefreshMeasurement();
+        finalSmallIncrement.ObserveModelOutputItem(1500, 1700);
+        finalSmallIncrement.ObserveThreadCumulativeOutput(210, hasCumulative: true);
+        finalSmallIncrement.CompleteTurn(durationMs: 900, ttftMs: 0);
+        Check("the final ratio includes increments shorter than the live update threshold",
+            finalSmallIncrement.DisplayTps, 300.0, 1e-9);
 
         // No fabrication: a turn we did not see start has an untrustworthy denominator.
         var midTurn = new RolloutStreamState();

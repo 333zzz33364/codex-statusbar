@@ -7,6 +7,8 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
 {
     private readonly OverlaySettings _settings;
     private readonly CodexIpcActiveThreadMonitor _routeMonitor = new();
+    private readonly CodexDesktopRouteLog _desktopRouteLog = new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Codex", "Logs"));
     private readonly CodexProcessWatcher _watcher;
     private readonly LifecycleController _lifecycle;
     private readonly bool _background;
@@ -116,6 +118,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
     private long _observedSessionVersion = -1;
     private string? _observedThreadId;
     private ActiveThreadRouteStatus _pendingRouteStatus = new(null, 0, false, 0, null);
+    private bool _lastSnapshotIsRecent;
     private long _observedRouteVersion = -1;
     private string? _lastPositionSignature;
     private int _themeRefreshTicks;
@@ -181,7 +184,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         // the strip attached to it" without opening the debug log.
         _statusCodexItem = new ToolStripMenuItem("Codex：检测中…") { Enabled = false };
         _statusBarItem = new ToolStripMenuItem("状态条：启动中…") { Enabled = false };
-        var statusMenu = new ToolStripMenuItem("Status  ·  状态");
+        var statusMenu = new ToolStripMenuItem("状态");
         statusMenu.DropDownItems.Add(_statusCodexItem);
         statusMenu.DropDownItems.Add(_statusBarItem);
         menu.Items.Add(statusMenu);
@@ -202,16 +205,16 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         menu.Items.Add(_pinSessionMenuItem);
         menu.Items.Add(new ToolStripSeparator());
 
-        _adjustManualMenuItem = new ToolStripMenuItem("Adjust Position  ·  调整位置");
+        _adjustManualMenuItem = new ToolStripMenuItem("调整位置");
         _adjustManualMenuItem.Click += (_, _) => BeginManualEditing();
         menu.Items.Add(_adjustManualMenuItem);
-        _saveManualMenuItem = new ToolStripMenuItem("Lock Position  ·  锁定位置") { Visible = false };
+        _saveManualMenuItem = new ToolStripMenuItem("锁定位置") { Visible = false };
         _saveManualMenuItem.Click += (_, _) => SaveManualEditing();
         menu.Items.Add(_saveManualMenuItem);
         _cancelManualMenuItem = new ToolStripMenuItem("取消调整") { Visible = false };
         _cancelManualMenuItem.Click += (_, _) => CancelManualEditing();
         menu.Items.Add(_cancelManualMenuItem);
-        _resetManualMenuItem = new ToolStripMenuItem("Reset Position  ·  重置位置");
+        _resetManualMenuItem = new ToolStripMenuItem("重置位置");
         _resetManualMenuItem.Click += (_, _) => ResetManualPlacement();
         menu.Items.Add(_resetManualMenuItem);
 
@@ -221,7 +224,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         // The manual counterpart of --position-fast-debug: it only changes how often the
         // [position-performance] block is summarised, so it stays useful without a restart. It needs the
         // debug log to exist at all, so without --debug it says so rather than looking broken.
-        _positionDiagnosticsMenuItem = new ToolStripMenuItem("Position diagnostics  ·  位置诊断")
+        _positionDiagnosticsMenuItem = new ToolStripMenuItem("位置诊断")
         {
             CheckOnClick = true,
             Enabled = _debug.Enabled,
@@ -241,32 +244,32 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         };
         menu.Items.Add(_positionDiagnosticsMenuItem);
 
-        var anchorMenu = new ToolStripMenuItem("Anchor  ·  锚点");
+        var anchorMenu = new ToolStripMenuItem("锚点");
         foreach (var anchor in AnchorPoints)
         {
             AddAnchorPointMenu(anchorMenu, anchor);
         }
         menu.Items.Add(anchorMenu);
 
-        var positionModeMenu = new ToolStripMenuItem("Position  ·  定位");
+        var positionModeMenu = new ToolStripMenuItem("定位");
         AddPositionModeMenu(
             positionModeMenu,
-            "Dock left of Context  ·  停靠到 Context 左侧",
+            "停靠在上下文指示器左侧",
             OverlayPositionMode.ComposerContextLeft);
         AddPositionModeMenu(
             positionModeMenu,
-            "Manual position  ·  手动位置",
+            "跟随 Codex 窗口",
             OverlayPositionMode.FollowCodex);
         AddPositionModeMenu(
             positionModeMenu,
-            "Fixed on Screen  ·  固定屏幕位置",
+            "固定屏幕位置",
             OverlayPositionMode.FixedScreen);
         menu.Items.Add(positionModeMenu);
 
         var themeMenu = new ToolStripMenuItem("主题");
-        AddThemeMenu(themeMenu, "Auto  ·  跟随系统", OverlayThemePreference.Auto);
-        AddThemeMenu(themeMenu, "Dark  ·  深色文字", OverlayThemePreference.Dark);
-        AddThemeMenu(themeMenu, "Light  ·  浅色文字", OverlayThemePreference.Light);
+        AddThemeMenu(themeMenu, "自动", OverlayThemePreference.Auto);
+        AddThemeMenu(themeMenu, "深色文字", OverlayThemePreference.Dark);
+        AddThemeMenu(themeMenu, "浅色文字", OverlayThemePreference.Light);
         menu.Items.Add(themeMenu);
 
         _transparencyMenuItem = new ToolStripMenuItem("透明背景") { CheckOnClick = true };
@@ -348,7 +351,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
 
         // Lifecycle controls. "Start with Windows" is a toggle onto HKCU\...\Run — no elevation, and
 // the state shown is the registry's, not an intention.
-        _startWithWindowsItem = new ToolStripMenuItem("Start with Windows  ·  开机自动启动")
+        _startWithWindowsItem = new ToolStripMenuItem("开机自动启动")
         {
             CheckOnClick = true,
             Checked = _startupRegistryEnabled
@@ -356,11 +359,11 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         _startWithWindowsItem.CheckedChanged += (_, _) => ToggleStartWithWindows(_startWithWindowsItem.Checked);
         menu.Items.Add(_startWithWindowsItem);
 
-        var attachNowItem = new ToolStripMenuItem("Start / Attach now  ·  立即检测并附着");
+        var attachNowItem = new ToolStripMenuItem("立即检测并附着");
         attachNowItem.Click += (_, _) => AttachNow();
         menu.Items.Add(attachNowItem);
 
-        var restartItem = new ToolStripMenuItem("Restart Statusbar  ·  重启状态条");
+        var restartItem = new ToolStripMenuItem("重启状态条");
         restartItem.Click += (_, _) => RestartOverlay();
         menu.Items.Add(restartItem);
         menu.Items.Add(new ToolStripSeparator());
@@ -372,7 +375,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         _trayIcon = new NotifyIcon
         {
             Icon = SystemIcons.Information,
-            Text = "Codex Token 状态条",
+            Text = "Codex 状态条",
             Visible = true,
             ContextMenuStrip = menu
         };
@@ -502,7 +505,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
     /// </summary>
     private void AddAnchorPointMenu(ToolStripMenuItem menu, AttachmentReferencePoint anchor)
     {
-        var item = new ToolStripMenuItem(anchor.ToString());
+        var item = new ToolStripMenuItem(FormatAnchor(anchor));
         item.Click += (_, _) =>
         {
             if (_manualAttachment.IsEditing)
@@ -523,6 +526,20 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         _anchorPointItems[anchor] = item;
         menu.DropDownItems.Add(item);
     }
+
+    private static string FormatAnchor(AttachmentReferencePoint point) => point switch
+    {
+        AttachmentReferencePoint.TopLeft => "左上",
+        AttachmentReferencePoint.TopCenter => "上方居中",
+        AttachmentReferencePoint.TopRight => "右上",
+        AttachmentReferencePoint.LeftCenter => "左侧居中",
+        AttachmentReferencePoint.Center => "正中央",
+        AttachmentReferencePoint.RightCenter => "右侧居中",
+        AttachmentReferencePoint.BottomLeft => "左下",
+        AttachmentReferencePoint.BottomCenter => "下方居中",
+        AttachmentReferencePoint.BottomRight => "右下",
+        _ => point.ToString()
+    };
 
     private void AddPositionModeMenu(ToolStripMenuItem menu, string text, OverlayPositionMode mode)
     {
@@ -637,8 +654,8 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
             if (pair.Key == OverlayThemePreference.Auto)
             {
                 // Show what auto actually resolved to, so a mismatch is visible without opening the log.
-                pair.Value.Text = $"Auto  ·  跟随 Codex ({( _effectiveTheme == OverlayThemeKind.Light ? "Light" : "Dark")}" +
-                    $"，来源 {_effectiveThemeSource})";
+                var source = _effectiveThemeSource == "Codex config" ? "Codex 设置" : "Windows 设置";
+                pair.Value.Text = $"自动（{(_effectiveTheme == OverlayThemeKind.Light ? "浅色界面" : "深色界面")}，{source}）";
             }
         }
 
@@ -646,10 +663,10 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         _positionInfoMenuItem.Text = _settings.PositionMode switch
         {
             OverlayPositionMode.ComposerContextLeft =>
-                $"位置：停靠 Context 左侧 · 间距 {_settings.ContextGapDip:0} DIP · 来源 {_lastDock.DescribeSource()}",
+                $"位置：停靠在上下文指示器左侧 · 间距 {_settings.ContextGapDip:0} DIP",
             OverlayPositionMode.FixedScreen =>
-                $"位置：Fixed on Screen ({_settings.FixedScreenPosition.X}, {_settings.FixedScreenPosition.Y}) px",
-            _ => $"位置：Follow Codex · {attachment.ReferencePoint} · 偏移 ("
+                $"位置：固定屏幕位置 ({_settings.FixedScreenPosition.X}, {_settings.FixedScreenPosition.Y}) 像素",
+            _ => $"位置：跟随 Codex · {FormatAnchor(attachment.ReferencePoint)} · 偏移 ("
                 + $"{attachment.OffsetXDip:0}, {attachment.OffsetYDip:0}) DIP"
         };
     }
@@ -806,7 +823,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         _lastPositionSignature = null;
         _pinSessionMenuItem.Enabled = false;
         RefreshPresentation();
-        _trayIcon.Text = TrimTrayText("Codex Statusbar — Waiting for Codex");
+        _trayIcon.Text = TrimTrayText("Codex 状态条 · 等待 Codex");
         _debug.Event("subsystems stopped · overlay hidden");
         WriteLifecycleBlock();
     }
@@ -1165,7 +1182,14 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         var codexText = codex.IsRunning
             ? $"Codex：运行中 · PID {codex.ProcessId} · {codex.Package}"
             : "Codex：未运行";
-        var barText = "状态条：" + _lifecycle.StateSummary
+        var stateText = _lifecycle.State switch
+        {
+            CodexLifecycleState.Attaching => "正在连接",
+            CodexLifecycleState.Active => "运行中",
+            CodexLifecycleState.Detaching => "正在断开",
+            _ => "等待 Codex"
+        };
+        var barText = "状态条：" + stateText
             + (_lifecycle.State == CodexLifecycleState.Attaching
                 ? $"（第 {_lifecycle.AttachAttempt} 次尝试）"
                 : string.Empty);
@@ -1185,7 +1209,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         if (_lastSnapshot is null)
         {
             _trayIcon.Text = TrimTrayText(
-                codex.IsRunning ? "Codex Statusbar — Active" : "Codex Statusbar — Waiting for Codex");
+                codex.IsRunning ? "Codex 状态条 · 运行中" : "Codex 状态条 · 等待 Codex");
         }
     }
 
@@ -1372,34 +1396,30 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
             _pendingThreadId,
             _observedThreadId,
             StringComparison.OrdinalIgnoreCase);
-        if (_pendingSessionVersion != _observedSessionVersion)
+        if (activeThreadChanged || _pendingSessionVersion != _observedSessionVersion)
         {
             _observedSessionVersion = _pendingSessionVersion;
             _observedThreadId = _pendingThreadId;
             _lastSnapshot = null;
-            var shortPendingId = string.IsNullOrWhiteSpace(_pendingThreadId)
-                ? "等待识别"
-                : OverlayPresentationBuilder.ShortThreadId(_pendingThreadId);
-            _pinSessionMenuItem.Enabled = !string.IsNullOrWhiteSpace(_pendingThreadId);
-            _presentation = OverlayPresentationBuilder.CreateWaiting(
-                $"等待会话 {shortPendingId} 的 token 数据…",
-                _settings.CollapsedPrimaryField,
-                _settings.CollapsedSecondaryField,
-                _settings.VisibleFields);
-            _form.SetPresentation(_presentation);
+            _pinSessionMenuItem.Enabled = !string.IsNullOrWhiteSpace(_pendingThreadId) && !IsShowingRecentSession;
+            _trayIcon.Text = "Codex 状态条";
+            RefreshPresentation();
             UpdateSessionMenuText();
         }
 
         var snapshot = _pendingSnapshot;
-        if (snapshot is not null && snapshot != _lastSnapshot)
+        var isRecent = IsShowingRecentSession;
+        if (snapshot is not null && (snapshot != _lastSnapshot || isRecent != _lastSnapshotIsRecent))
         {
             _lastSnapshot = snapshot;
+            _lastSnapshotIsRecent = isRecent;
             _debug.Write(snapshot);
             RefreshPresentation();
             var shortId = OverlayPresentationBuilder.ShortThreadId(snapshot.ThreadId);
-            _pinSessionMenuItem.Enabled = true;
+            _pinSessionMenuItem.Enabled = !isRecent;
+            var label = isRecent ? "最近会话" : "Codex";
             _trayIcon.Text = TrimTrayText(
-                $"Codex {shortId} · {OverlayPresentationBuilder.FormatTokenCount(snapshot.TotalTokens)} tokens");
+                $"{label} {shortId} · {OverlayPresentationBuilder.FormatTokenCount(snapshot.TotalTokens)}");
             UpdateSessionMenuText();
         }
 
@@ -1424,7 +1444,15 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
             return;
         }
 
-        if (_manuallyHidden || !CodexWindowLocator.TryGetForegroundCodexTarget(out var target))
+        if (_manuallyHidden)
+        {
+            CollapseAndHide();
+            UpdateManualMenuState();
+            return;
+        }
+
+        if (!CodexWindowLocator.TryGetForegroundCodexTarget(out var target)
+            && !TryKeepTargetWhileTaskbarHasFocus(out target))
         {
             CollapseAndHide();
             UpdateManualMenuState();
@@ -1441,6 +1469,32 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         ApplyLayout(target);
         UpdateManualMenuState();
     }
+
+    private bool TryKeepTargetWhileTaskbarHasFocus(out CodexWindowTarget target)
+    {
+        target = null!;
+        if (!_form.Visible
+            || _form.CurrentLayout is null
+            || _currentTarget is not { } previous
+            || !CodexWindowLocator.IsWindowsTaskbarForeground()
+            || !CodexWindowLocator.TryRefreshKnownCodexTarget(previous, out var refreshed))
+        {
+            return false;
+        }
+
+        var capsule = CurrentCapsuleScreenBounds();
+        var center = new Point(capsule.X + capsule.Width / 2, capsule.Y + capsule.Height / 2);
+        if (!IsCursorOnKnownHost(refreshed, center))
+        {
+            return false;
+        }
+
+        target = refreshed;
+        return true;
+    }
+
+    internal static string? GetVerifiedThreadId(ActiveThreadRouteStatus status) =>
+        status.IsConnected && status.ActiveWindowCount == 1 ? status.ThreadId : null;
 
     private void RequestBackgroundPoll()
     {
@@ -1460,25 +1514,37 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         }
 
         var uiScheduler = TaskScheduler.FromCurrentSynchronizationContext();
+        var target = _currentTarget;
         _ = Task.Run(() =>
             {
                 var routeStatus = _routeMonitor.GetStatus();
-                if (!monitor.PinActiveSession)
+                var routeSource = "ipc";
+                if (GetVerifiedThreadId(routeStatus) is null
+                    && _desktopRouteLog.Poll(CodexWindowLocator.GetSingleRouteOwnerProcessId(target),
+                        DateTimeOffset.UtcNow) is { ThreadId: not null } desktopRoute)
                 {
-                    if (!string.IsNullOrWhiteSpace(routeStatus.ThreadId))
-                    {
-                        monitor.PreferredThreadId = routeStatus.ThreadId;
-                    }
-                    else if (!routeStatus.IsConnected)
-                    {
-                        monitor.PreferredThreadId = null;
-                    }
+                    routeStatus = new ActiveThreadRouteStatus(desktopRoute.ThreadId, 1, true,
+                        desktopRoute.Time.UtcTicks, null);
+                    routeSource = "desktop-log";
                 }
-                var snapshot = monitor.Poll();
+
+                var pinned = monitor.PinActiveSession;
+                var selectedThreadId = pinned ? monitor.ActiveThreadId ?? monitor.PreferredThreadId
+                    : GetVerifiedThreadId(routeStatus);
+                var lostVerifiedRoute = !pinned && selectedThreadId is null && monitor.PreferredThreadId is not null;
+                if (!pinned)
+                {
+                    monitor.PreferredThreadId = selectedThreadId;
+                    monitor.PreferredThreadSource = routeSource;
+                }
+
+                var snapshot = monitor.Poll(forceFullScan: lostVerifiedRoute);
                 return (
-                    Snapshot: snapshot,
+                    Snapshot: selectedThreadId is null
+                        || string.Equals(snapshot?.ThreadId, selectedThreadId, StringComparison.OrdinalIgnoreCase)
+                        ? snapshot : null,
                     Version: monitor.ActiveSessionVersion,
-                    ThreadId: monitor.ActiveThreadId,
+                    ThreadId: selectedThreadId ?? monitor.ActiveThreadId,
                     RouteStatus: routeStatus);
             })
             .ContinueWith(task =>
@@ -1502,19 +1568,39 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
 
     private void RefreshPresentation()
     {
-        _presentation = _lastSnapshot is null
-            ? OverlayPresentationBuilder.CreateWaiting(
-                "正在寻找当前 Codex 会话…",
-                _settings.CollapsedPrimaryField,
-                _settings.CollapsedSecondaryField,
-                _settings.VisibleFields)
-            : OverlayPresentationBuilder.Create(
-                _lastSnapshot,
+        if (_lastSnapshot is { } snapshot)
+        {
+            _presentation = OverlayPresentationBuilder.Create(
+                snapshot,
                 _settings.CollapsedPrimaryField,
                 _settings.CollapsedSecondaryField,
                 _settings.VisibleFields);
+            if (IsShowingRecentSession)
+            {
+                _presentation = OverlayPresentationBuilder.LabelRecentSession(_presentation);
+            }
+        }
+        else if (_pendingThreadId is { } threadId)
+        {
+            _presentation = OverlayPresentationBuilder.CreateWaiting(
+                $"等待会话 {OverlayPresentationBuilder.ShortThreadId(threadId)} 的词元数据…",
+                _settings.CollapsedPrimaryField,
+                _settings.CollapsedSecondaryField,
+                _settings.VisibleFields);
+        }
+        else
+        {
+            _presentation = OverlayPresentationBuilder.CreateUnresolvedSession(
+                _settings.CollapsedPrimaryField,
+                _settings.CollapsedSecondaryField,
+                _settings.VisibleFields);
+        }
+
         _form.SetPresentation(_presentation);
     }
+
+    private bool IsShowingRecentSession =>
+        _monitor?.PinActiveSession != true && GetVerifiedThreadId(_pendingRouteStatus) is null;
 
     private void ApplyLayout(CodexWindowTarget target)
     {
@@ -2457,7 +2543,8 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         var shortId = string.IsNullOrWhiteSpace(threadId)
             ? "等待识别"
             : OverlayPresentationBuilder.ShortThreadId(threadId);
-        _sessionMenuItem.Text = $"会话：{shortId}{RouteStatusSuffix(_pendingRouteStatus)}";
+        var label = IsShowingRecentSession && !string.IsNullOrWhiteSpace(threadId) ? "最近会话" : "会话";
+        _sessionMenuItem.Text = $"{label}：{shortId}{RouteStatusSuffix(_pendingRouteStatus)}";
     }
 
     private void ApplyTheme(OverlayThemePalette palette)
@@ -2520,7 +2607,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         {
             return $" · 多窗口 {status.ActiveWindowCount}";
         }
-        return status.IsConnected ? " · 已同步" : " · 日志模式";
+        return GetVerifiedThreadId(status) is not null ? " · 已同步" : " · 当前会话待识别";
     }
 
     private void ExitOverlay()

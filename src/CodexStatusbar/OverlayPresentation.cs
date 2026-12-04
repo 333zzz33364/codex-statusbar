@@ -43,7 +43,7 @@ internal static class OverlayPresentationBuilder
     private const string Separator = " · ";
 
     /// <summary>The collapsed strip before any conversation is known.</summary>
-    public const string WaitingCapsuleText = "⚡ -- tok/s · -- tok · Cache --";
+    public const string WaitingCapsuleText = "⚡ -- t/s · -- · 缓存命中 --";
 
     /// <summary>
     /// The strip's verbosity ladder, widest first. Level 0 is what the user sees at normal widths —
@@ -61,9 +61,9 @@ internal static class OverlayPresentationBuilder
         return
         [
             // 0 — full
-            $"⚡ {tps} tok/s{Separator}{tokens} tok{Separator}Cache {cacheText}",
+            $"⚡ {tps} t/s{Separator}{tokens}{Separator}缓存命中 {cacheText}",
 
-            // 1 — drop the unit suffix from the token count and the "Cache" word
+            // 1 — omit the cache label
             $"⚡ {tps} t/s{Separator}{tokens}{Separator}{cacheText}",
 
             // 2 — drop the lightning glyph too
@@ -92,6 +92,19 @@ internal static class OverlayPresentationBuilder
             BuildCapsuleVariants("--", "--", "--", hasUsage: false));
     }
 
+    public static OverlayPresentation CreateUnresolvedSession(
+        DisplayField primaryField,
+        DisplayField secondaryField,
+        DisplayField visibleFields)
+    {
+        const string status = "当前会话待识别";
+        return CreateWaiting(status, primaryField, secondaryField, visibleFields) with
+        {
+            CapsuleText = status,
+            CapsuleVariants = [status, "会话待识别", "待识别"]
+        };
+    }
+
     public static OverlayPresentation Create(
         TokenSnapshot snapshot,
         DisplayField primaryField,
@@ -114,6 +127,16 @@ internal static class OverlayPresentationBuilder
             null,
             BuildCapsuleVariants(snapshot)[0],
             BuildCapsuleVariants(snapshot));
+    }
+
+    public static OverlayPresentation LabelRecentSession(OverlayPresentation presentation)
+    {
+        var variants = presentation.Variants.Select(variant => $"最近 · {variant}").ToArray();
+        return presentation with
+        {
+            CapsuleText = variants.FirstOrDefault(),
+            CapsuleVariants = variants
+        };
     }
 
     public static string FormatTokenCount(long value) => value switch
@@ -158,14 +181,14 @@ internal static class OverlayPresentationBuilder
             DisplayField.ContextPercent => "上下文百分比",
             DisplayField.Reasoning => "推理输出",
             DisplayField.Thread => "会话 ID",
-            DisplayField.Tps => "输出速度 TPS",
+            DisplayField.Tps => "输出速度",
             _ => throw new ArgumentOutOfRangeException(nameof(field), field, "不支持的展示字段。")
         };
     }
 
     /// <summary>
     /// The collapsed strip at every verbosity, widest first, as one line each:
-    /// <c>⚡ 243 tok/s · 5.7M tok · Cache 98%</c>.
+    /// <c>⚡ 243 t/s · 5.7M · 缓存命中 98%</c>.
     ///
     /// Total is rendered as <c>input + output</c> — the strict definition — not as the carrier's
     /// own <c>total_tokens</c> field, so what is displayed is literally the documented formula.
@@ -242,7 +265,7 @@ internal static class OverlayPresentationBuilder
     {
         return field switch
         {
-            DisplayField.Total => ("总", "总 Token"),
+            DisplayField.Total => ("总", "累计词元"),
             DisplayField.Input => ("入", "输入"),
             DisplayField.Output => ("出", "输出"),
             DisplayField.CacheHit => ("命中", "缓存命中"),
@@ -257,9 +280,9 @@ internal static class OverlayPresentationBuilder
         };
     }
 
-    /// <summary>TPS cell used by the expanded panel and the tray menu: e.g. "243 tok/s", "-- tok/s".</summary>
+    /// <summary>TPS cell used by the expanded panel and the tray menu: e.g. "243 t/s", "-- t/s".</summary>
     private static string FormatTpsValue(TokenSnapshot snapshot) =>
-        MetricFormat.FormatTps(snapshot.Tps, snapshot.TpsHeld) + " tok/s";
+        MetricFormat.FormatTps(snapshot.Tps, snapshot.TpsHeld) + " t/s";
 
     private static string SanitizeSingleLine(string value)
     {

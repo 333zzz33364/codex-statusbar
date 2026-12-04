@@ -68,6 +68,16 @@ internal static class RenderProbe
         }
 
         cases.Add(RenderWaitingCase(outputDirectory, 144));
+        cases.Add(RenderCase(
+            outputDirectory,
+            "recent-session-light-144dpi",
+            OverlayThemeKind.Light,
+            144,
+            workingArea,
+            snapshot,
+            transparent: true,
+            editMode: false,
+            recentSession: true));
         cases.Add(RenderNeutralTextCase(outputDirectory));
         var halo = MeasureKeyColourHalo(outputDirectory, 144);
         var layeredHalo = MeasureLayeredAlpha(cases);
@@ -114,16 +124,27 @@ internal static class RenderProbe
         IntRect workingArea,
         TokenSnapshot snapshot,
         bool transparent,
-        bool editMode)
+        bool editMode,
+        bool recentSession = false)
     {
         using var form = new TokenStripForm();
         form.SetTransparentBackground(transparent);
         form.ApplyTheme(OverlayThemePalette.For(theme));
-        form.SetPresentation(OverlayPresentationBuilder.Create(
+        var presentation = OverlayPresentationBuilder.Create(
             snapshot,
             DisplayField.Tps,
             DisplayField.Total,
-            DisplayFieldRules.PrimaryStripMask));
+            DisplayFieldRules.PrimaryStripMask);
+        if (recentSession)
+        {
+            presentation = OverlayPresentationBuilder.LabelRecentSession(presentation);
+            if (!string.IsNullOrWhiteSpace(presentation.StatusText))
+            {
+                throw new InvalidOperationException("A status message would hide the recent session metrics.");
+            }
+        }
+
+        form.SetPresentation(presentation);
         var layout = CalculateLayout(form, dpi, workingArea);
         form.ApplyLayout(layout);
         if (editMode)
